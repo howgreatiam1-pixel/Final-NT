@@ -1032,7 +1032,8 @@ const MF_LATEST = 'https://api.mfapi.in/mf/{key}/latest';
 const AF = {
   'Equity': [
     { k: 'name', l: 'Company name (type to search)', req: 1, t: 'lookup', kind: 'stock' },
-    { k: 'symbol', l: 'NSE symbol', req: 1, auto: 'stock' },
+    { k: 'symbol', l: 'Symbol (e.g. RELIANCE)', req: 1, auto: 'stock' },
+    { k: 'ex', l: 'Exchange', t: 'sel', o: [['NSE', 'NSE'], ['BSE', 'BSE']] },
     { k: 'units', l: 'Shares held', t: 'num', req: 1 },
     { k: 'cost', l: 'Average buy price', t: 'num' },
     { k: 'price', l: 'Current price (fetched automatically)', t: 'num' },
@@ -1121,7 +1122,7 @@ async function fetchPriceInForm(kind) {
   const key = el ? el.value.trim() : '';
   if (!key) return toast(kind === 'mf' ? 'Pick a fund or enter its scheme code' : 'Enter the NSE symbol first');
   toast('Fetching latest price…');
-  const p = await fetchPrice(kind, key);
+  const p = await fetchPrice(kind, key, kind === 'mf' ? undefined : (($('#f_ex') && $('#f_ex').value) || 'NSE'));
   if (p) { $('#f_price').value = p; toast('Price updated'); }
   else toast('Price unavailable. Check the code or symbol.');
 }
@@ -1148,7 +1149,7 @@ async function lookup(kind, key, q) {
       if (!url) { box.innerHTML = '<div class="muted sm lk-msg">Stock search needs an endpoint. Set it in Settings, or type the NSE symbol below.</div>'; return; }
       const j = await getJson(url.replace('{q}', encodeURIComponent(q)));
       if (!Array.isArray(j)) throw new Error('Stock search endpoint returned unexpected data. In Settings, clear the override fields and keep only the Proxy URL.');
-      items = (j || []).slice(0, 8).map(x => ({ kind, label: x.name || x.symbol, sub: x.symbol, symbol: x.symbol, code: '' }));
+      items = (j || []).slice(0, 8).map(x => ({ kind, label: x.name || x.symbol, sub: x.symbol + ' · ' + (x.exchange || 'NSE'), symbol: x.symbol, ex: x.exchange, code: '' }));
     }
     lkResults = items;
     box.innerHTML = items.length
@@ -1163,8 +1164,9 @@ async function pickLookup(el) {
   if (!it) return;
   $('#f_' + k).value = it.label;
   if (it.kind === 'mf') $('#f_code').value = it.code; else $('#f_symbol').value = it.symbol;
+  if (it.kind !== 'mf' && it.ex && $('#f_ex')) $('#f_ex').value = it.ex;
   box.innerHTML = '';
-  const p = await fetchPrice(it.kind, it.kind === 'mf' ? it.code : it.symbol);
+  const p = await fetchPrice(it.kind, it.kind === 'mf' ? it.code : it.symbol, it.ex);
   if (p) { $('#f_price').value = p; toast('Latest price loaded'); }
   else toast('Selected. The price will load once the endpoint responds.');
 }
@@ -1202,7 +1204,16 @@ async function fetchFund(key) {
   return { price: +rows[0].nav, prev: rows[1] ? +rows[1].nav : null, date: rows[0].date,
     spark: rows.slice(0, 30).reverse().map(r => +r.nav) };
 }
-async function fetchQuote(kind, key) {
+function quoteError(e, ex) {
+  const m = (e && e.message) || '';
+  if (/not found/i.test(m)) return `${ex || 'NSE'} symbol not found. Check the symbol, and choose the right exchange (NSE or BSE).`;
+  if (/rate limited/i.test(m)) return 'Yahoo is rate limiting requests. Try again in a few minutes.';
+  if (/refused/i.test(m)) return 'Yahoo refused the request from the proxy. Prices are unavailable right now.';
+  if (/upstream failed/i.test(m)) return 'The proxy could not get prices from Yahoo. Try again later.';
+  if (/Could not reach/i.test(m)) return m;
+  return 'Price error: ' + m;
+}
+async function fetchQuote(kind, key, ex) {
   const c = VAULT && VAULT.cfg ? VAULT.cfg : {}, px = PROXY();
   if (kind === 'mf') {
     try { return await fetchFund(key); } catch (e) { /* fall back to a configured NAV source */ }
@@ -1217,19 +1228,23 @@ async function fetchQuote(kind, key) {
   }
   if (!px && !c.priceUrl) return { error: 'No price source. Set a proxy URL in Settings.' };
   try {
-    const j = await getJson((c.priceUrl || px + '/quote/{key}').replace('{key}', encodeURIComponent(key)));
+    const base = c.priceUrl || (px + '/quote/{key}');
+    const exq = ex ? (base.includes('?') ? '&' : '?') + 'ex=' + encodeURIComponent(ex) : '';
+    const j = await getJson(base.replace('{key}', encodeURIComponent(key)) + exq);
     const price = +j.price;
-    if (!(price > 0)) throw new Error('no price');
+    if (!(price > 0)) throw new Error('no price in response');
     let spark = null;
     if (px) {
-      try { const h = await getJson(px + '/history/' + encodeURIComponent(key) + '?range=1mo'); spark = (h.points || []).map(p => p.c); }
-      catch (e) { /* trend line is optional */ }
+      try {
+        const h = await getJson(px + '/history/' + encodeURIComponent(key) + '?range=1mo' + (ex ? '&ex=' + encodeURIComponent(ex) : ''));
+        spark = (h.points || []).map(p => p.c);
+      } catch (e) { /* trend line is optional */ }
     }
     return { price, prev: +j.previousClose > 0 ? +j.previousClose : null, date: j.date || '', spark };
-  } catch (e) { return { error: 'Could not reach the price source. Check your connection or proxy.' }; }
+  } catch (e) { return { error: quoteError(e, ex) }; }
 }
-async function fetchPrice(kind, key) {
-  const r = await fetchQuote(kind, key);
+async function fetchPrice(kind, key, ex) {
+  const r = await fetchQuote(kind, key, ex);
   return r.price || null;
 }
 async function searchMF(q) {
@@ -1243,7 +1258,7 @@ async function searchMF(q) {
 }
 async function applyQuote(a) {
   const isMF = !!a.code && !a.symbol;
-  const r = await fetchQuote(isMF ? 'mf' : 'stock', isMF ? a.code : a.symbol);
+  const r = await fetchQuote(isMF ? 'mf' : 'stock', isMF ? a.code : a.symbol, a.ex);
   if (r.price) {
     a.price = r.price; a.prev = r.prev || null; a.spark = r.spark || null;
     a.priceAt = Date.now(); a.navDate = r.date || ''; a.err = '';
