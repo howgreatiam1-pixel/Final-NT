@@ -333,10 +333,10 @@ function save() {
 /* ---------- vault helpers ---------- */
 function setActive(id) {
   VAULT.active = id;
-  S = VAULT.profiles.find(p => p.id === id).d;
+  S = id === '__all__' ? combinedData() : VAULT.profiles.find(p => p.id === id).d;
 }
 function ensureActive() {
-  if (!VAULT.profiles.some(p => p.id === VAULT.active)) setActive(VAULT.profiles[0].id);
+  if (VAULT.active !== '__all__' && !VAULT.profiles.some(p => p.id === VAULT.active)) setActive(VAULT.profiles[0].id);
   else setActive(VAULT.active);
 }
 function snapToday() {
@@ -437,29 +437,34 @@ function saveForm() {
   if (fdef.onSave(data) !== false) $('#dlg').close();
 }
 function openNew(t) {
+  if (readOnly()) return;
   if (t === 'asset') return openAssetPicker();
   const s = SCH[t];
   const vals = t === 'txn' ? { kind: 'out', date: today(), cat: 'Food' } : t === 'liab' ? { type: 'Home loan' } : t === 'asset' ? { type: 'Equity' } : {};
   openForm('Add ' + s.title.toLowerCase(), s.f, vals, d => { S[COL[t]].push({ id: nid(), ...d, priceAt: 0 }); commit(); toast('Added'); });
 }
 function openEdit(t, id) {
+  if (readOnly()) return;
   const it = S[COL[t]].find(x => x.id === id);
   if (!it) return;
   if (t === 'asset') return openAssetForm(it.type, it, d => { Object.assign(it, d); commit(); toast('Saved'); }, () => removeItem(t, id));
   openForm('Edit ' + SCH[t].title.toLowerCase(), SCH[t].f, it, d => { Object.assign(it, d); commit(); toast('Saved'); }, () => removeItem(t, id));
 }
 function removeItem(t, id) {
+  if (readOnly()) return;
   if (!confirm('Delete this entry?')) return;
   S[COL[t]] = S[COL[t]].filter(x => x.id !== id);
   commit(); toast('Deleted');
 }
 function openBudget() {
+  if (readOnly()) return;
   openForm('Monthly budgets', CATS.map(c => ({ k: c, l: c, t: 'num' })), S.budgets, d => {
     S.budgets = Object.fromEntries(Object.entries(d).filter(([, v]) => v > 0));
     commit(); toast('Budgets saved');
   });
 }
 function openProfile(id) {
+  if (id === '__all__') return toast('Pick a profile to edit it.');
   const p = id ? VAULT.profiles.find(x => x.id === id) : null;
   openForm(p ? 'Edit profile' : 'New profile', [
     { k: 'name', l: 'Profile name (e.g. Personal, Family, Business)', req: 1 },
@@ -595,7 +600,7 @@ function fmtTime(ts) {
 
 function dashHtml() {
   if (!S.assets.length && !S.liabs.length && !S.txns.length) {
-    return `<div class="card empty">${iconBox('dash')}<h2 style="margin-top:14px">Welcome to ${esc(VAULT.profiles.find(p => p.id === VAULT.active).name)}</h2>
+    return `<div class="card empty">${iconBox('dash')}<h2 style="margin-top:14px">Welcome to ${esc(activeName())}</h2>
       <p class="muted">Net worth, cash flow and goals come together here. Start with one thing.</p>
       <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
       <button class="btn primary" data-act="new" data-t="asset">${svg('eq', 18)}Add an asset</button>
@@ -829,15 +834,15 @@ function updatePrivacyButton() {
 function render() {
   if (!S) return;
   updatePrivacyButton();
-  const p = VAULT.profiles.find(x => x.id === VAULT.active);
-  $('#strip').innerHTML = VAULT.profiles.map(x => `<button class="pchip ${x.id === VAULT.active ? 'on' : ''}" data-act="switch" data-id="${x.id}"><span class="av" style="background:${x.color}">${esc(x.name[0] || '?').toUpperCase()}</span>${esc(x.name)}</button>`).join('')
+  const p = VAULT.profiles.find(x => x.id === VAULT.active) || VAULT.profiles[0];
+  $('#strip').innerHTML = combinedChip() + VAULT.profiles.map(x => `<button class="pchip ${x.id === VAULT.active ? 'on' : ''}" data-act="switch" data-id="${x.id}"><span class="av" style="background:${x.color}">${esc(x.name[0] || '?').toUpperCase()}</span>${esc(x.name)}</button>`).join('')
     + `<button class="pchip add" data-act="prof-new">${svg('plus', 16)}New</button>`
-    + `<button class="pchip add" data-act="prof-edit" data-id="${p.id}">Edit profile</button>`;
+    + (isAll() ? '' : `<button class="pchip add" data-act="prof-edit" data-id="${p.id}">Edit profile</button>`);
   $$('[data-go]').forEach(b => b.classList.toggle('on', b.dataset.go === route));
   const r = ROUTES.find(x => x[0] === route);
   $('#ttl').textContent = r[1];
-  $('#sub').textContent = SUBS[route];
-  const at = ADD[route];
+  $('#sub').textContent = isAll() ? 'Combined across all profiles (read-only)' : SUBS[route];
+  const at = isAll() ? null : ADD[route];
   $('#addBtn').hidden = !at;
   $('#addBtn').dataset.t = at || '';
   $('#refreshBtn').hidden = !['assets', 'dash'].includes(route);
@@ -982,7 +987,7 @@ td.r{text-align:right;white-space:nowrap}
 footer{margin-top:18px;color:#6b7280;font-size:10px;border-top:1px solid #e5e7eb;padding-top:8px}`;
 
 function reportHtml() {
-  const t = totals(), p = VAULT.profiles.find(x => x.id === VAULT.active);
+  const t = totals(), p = VAULT.profiles.find(x => x.id === VAULT.active) || { name: 'All profiles' };
   const cur = monthTxns(ym(new Date())), inc = sumK(cur, 'in'), exp = sumK(cur, 'out');
   const months = [];
   for (let i = 11; i >= 0; i--) {
@@ -993,10 +998,14 @@ function reportHtml() {
   const table = (head, rows) => `<table><thead><tr>${head.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.length ? rows.join('') : `<tr><td colspan="${head.length}" class="muted">None</td></tr>`}</tbody></table>`;
   const row = (vals, right = []) => `<tr>${vals.map((v, i) => `<td${right.includes(i) ? ' class="r"' : ''}>${v}</td>`).join('')}</tr>`;
   const kv = (l, v) => `<div><span>${l}</span><b>${v}</b></div>`;
+  const breakdown = isAll() ? `<h2>By profile</h2>${table(['Profile', 'Assets', 'Liabilities', 'Net worth'], VAULT.profiles.map(pr => {
+    const A = pr.d.assets.reduce((s, a) => s + av(a), 0), L = pr.d.liabs.reduce((s, l) => s + (+l.outstanding || 0), 0);
+    return row([esc(pr.name), F(A), F(L), F(A - L)], [1, 2, 3]);
+  }))}` : '';
   return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(p.name)} - NetWorth report</title><style>${REPORT_CSS}</style></head><body>
 <header><div><h1>${esc(p.name)}</h1><div class="muted">Net worth report, ${today()}</div></div><div class="badge">NetWorth Pro</div></header>
 <section class="kpis">${kv('Net worth', F(t.NW))}${kv('Assets', F(t.A))}${kv('Liabilities', F(t.L))}${kv('Saved this month', F(inc - exp))}</section>
-<h2>Assets</h2>${table(['Name', 'Type', 'Ref', 'Units', 'Price', 'Value', 'Updated'], S.assets.map(a => row([esc(a.name), esc(a.type), esc(a.symbol || a.code || '—'), esc(a.units || '—'), a.price ? F(a.price) : '—', F(av(a)), a.priceAt ? esc(fmtTime(a.priceAt)) : 'Manual'], [3, 4, 5])))}
+${breakdown}<h2>Assets</h2>${table(['Name', 'Type', 'Ref', 'Units', 'Price', 'Value', 'Updated'], S.assets.map(a => row([esc(a.name), esc(a.type), esc(a.symbol || a.code || '—'), esc(a.units || '—'), a.price ? F(a.price) : '—', F(av(a)), a.priceAt ? esc(fmtTime(a.priceAt)) : 'Manual'], [3, 4, 5])))}
 <h2>Liabilities</h2>${table(['Name', 'Type', 'Outstanding', 'EMI', 'Rate', 'Payoff'], S.liabs.map(l => { const m = payoffMonths(l); return row([esc(l.name), esc(l.type), F(l.outstanding), F(l.emi), l.rate ? esc(l.rate) + '%' : '—', m === Infinity ? 'EMI below interest' : m == null ? '—' : m + ' months'], [2, 3, 4]); }))}
 <h2>Goals</h2>${table(['Goal', 'Saved', 'Target', 'Progress', 'Target date'], S.goals.map(g => row([esc(g.name), F(g.saved), F(g.target), Math.round(g.target ? Math.min(100, g.saved / g.target * 100) : 0) + '%', esc(g.date || '—')], [1, 2, 3])))}
 <h2>Monthly cash flow, last 12 months</h2>${table(['Month', 'Income', 'Expenses', 'Saved'], months.map(m => row([esc(m.label), F(m.inc), F(m.exp), F(m.inc - m.exp)], [1, 2, 3])))}
@@ -1244,6 +1253,7 @@ async function applyQuote(a) {
   return false;
 }
 async function refreshPrices(silent = false) {
+  if (isAll()) return refreshAllProfiles(silent);
   const L = S.assets.filter(a => a.symbol || a.code);
   if (!L.length) { if (!silent) toast('Add a stock symbol or fund code first'); return; }
   let ok = 0, fail = 0;
@@ -1252,6 +1262,7 @@ async function refreshPrices(silent = false) {
   if (!silent) toast(`Updated ${ok}${fail ? `, ${fail} failed` : ''}`);
 }
 async function refreshOne(id) {
+  if (isAll()) return refreshAllProfiles(true);
   const a = S.assets.find(x => x.id === id);
   if (!a) return;
   toast('Refreshing…');
@@ -1450,6 +1461,7 @@ function mfPlansCard() {
   </div>`;
 }
 function openPlan(id) {
+  if (readOnly()) return;
   const p = id ? planList().find(x => x.id === id) : null;
   const mfs = S.assets.filter(a => a.type === 'Mutual fund');
   if (!mfs.length && !p) return toast('Add a mutual fund first');
@@ -1469,10 +1481,55 @@ function openPlan(id) {
     } : null);
 }
 function togglePlan(id) {
+  if (readOnly()) return;
   const p = planList().find(x => x.id === id);
   if (!p) return;
   p.status = p.status === 'active' ? 'paused' : 'active';
   commit(); toast(p.status === 'active' ? 'Plan resumed' : 'Plan paused');
+}
+
+/* ---------- v9: combined view across all profiles ---------- */
+const ALL = '__all__';
+const isAll = () => !!VAULT && VAULT.active === ALL;
+function activeName() { const p = VAULT.profiles.find(x => x.id === VAULT.active); return p ? p.name : 'All profiles'; }
+function combinedChip() {
+  return `<button class="pchip ${isAll() ? 'on' : ''}" data-act="switch" data-id="${ALL}"><span class="av" style="background:linear-gradient(135deg,#4f46e5,#db2777)">Σ</span>All profiles</button>`;
+}
+function combinedData() {
+  const out = EMPTYD();
+  out.plans = [];
+  const tag = (x, pr) => ({ ...x, name: `${x.name} · ${pr.name}` });
+  VAULT.profiles.forEach(pr => {
+    const d = pr.d;
+    out.assets.push(...(d.assets || []).map(a => tag(a, pr)));
+    out.liabs.push(...(d.liabs || []).map(l => tag(l, pr)));
+    out.goals.push(...(d.goals || []).map(g => tag(g, pr)));
+    out.txns.push(...(d.txns || []));
+    out.plans.push(...(d.plans || []));
+    Object.entries(d.budgets || {}).forEach(([c, v]) => { out.budgets[c] = (out.budgets[c] || 0) + (+v || 0); });
+  });
+  const dates = [...new Set(VAULT.profiles.flatMap(pr => (pr.d.snaps || []).map(s => s.date)))].sort();
+  out.snaps = dates.map(date => {
+    let nw = 0, a = 0, l = 0;
+    VAULT.profiles.forEach(pr => {
+      const s = (pr.d.snaps || []).filter(x => x.date <= date).pop();
+      if (s) { nw += s.nw; a += s.a; l += s.l; }
+    });
+    return { date, nw, a, l };
+  });
+  return out;
+}
+function readOnly() {
+  if (!isAll()) return false;
+  toast('Combined view is read-only. Pick a profile to make changes.');
+  return true;
+}
+async function refreshAllProfiles(silent) {
+  const keep = VAULT.active;
+  for (const pr of VAULT.profiles) { setActive(pr.id); await refreshPrices(true); }
+  setActive(keep);
+  commit();
+  if (!silent) toast('Prices updated for all profiles');
 }
 </script>
 </body>
