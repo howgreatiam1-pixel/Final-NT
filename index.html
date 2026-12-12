@@ -188,6 +188,7 @@ applyTheme();
       <div><h1 id="ttl">Dashboard</h1><div class="muted sm" id="sub"></div></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button class="btn" data-act="pdf">PDF report</button>
+        <button class="btn" id="privBtn" data-act="privacy" aria-label="Hide or show amounts"></button>
         <button class="btn" id="refreshBtn" data-act="refresh"><span id="icRef"></span>Refresh prices</button>
         <button class="btn primary" id="addBtn" data-act="new"><span id="icPlus"></span>Add</button>
       </div>
@@ -223,7 +224,9 @@ const ICON = {
   lock:'<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 018 0v4"/>',
   refresh:'<path d="M21 12a9 9 0 11-3-6.7L21 8M21 3v5h-5"/>',
   plus:'<path d="M12 5v14M5 12h14"/>',
-  check:'<path d="M5 12l4 4 10-10"/>'
+  check:'<path d="M5 12l4 4 10-10"/>',
+  eye:'<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  eyeoff:'<path d="M3 3l18 18M10.6 6.1A9.7 9.7 0 0112 6c6.5 0 10 6 10 6a17 17 0 01-3.2 3.9M6.6 6.6A17 17 0 002 12s3.5 7 10 7a9.7 9.7 0 005.4-1.6"/><path d="M9.9 9.9a3 3 0 004.2 4.2"/>'
 };
 const svg = (k, s = 20) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[k] || ICON.other}</svg>`;
 const TI = { 'Equity': 'eq', 'Mutual fund': 'mf', 'FD': 'fd', 'EPF/PPF/NPS': 'epf', 'Gold': 'gold', 'Crypto': 'crypto', 'Real estate': 're', 'Cash': 'cash', 'Other': 'other' };
@@ -271,9 +274,11 @@ const enc = new TextEncoder(), dec = new TextDecoder();
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const fmt = n => new Intl.NumberFormat(CFG().locale || 'en-IN', { style: 'currency', currency: CFG().currency || 'INR', maximumFractionDigits: 0 }).format(Math.round(n || 0));
+let PRIV_FORCE = false;
+const privacyOn = () => !PRIV_FORCE && localStorage.getItem('nwpro.privacy') === '1';
+const fmt = n => privacyOn() ? '••••••' : new Intl.NumberFormat(CFG().locale || 'en-IN', { style: 'currency', currency: CFG().currency || 'INR', maximumFractionDigits: 0 }).format(Math.round(n || 0));
 const F = n => isFinite(n) ? fmt(n) : '—';
-const K = n => Math.abs(n) >= 1e7 ? (n / 1e7).toFixed(1) + ' Cr' : Math.abs(n) >= 1e5 ? (n / 1e5).toFixed(1) + ' L' : Math.round(n / 1000) + 'k';
+const K = n => privacyOn() ? '•••' : Math.abs(n) >= 1e7 ? (n / 1e7).toFixed(1) + ' Cr' : Math.abs(n) >= 1e5 ? (n / 1e5).toFixed(1) + ' L' : Math.round(n / 1000) + 'k';
 const nid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const localDate = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const ym = d => localDate(d).slice(0, 7);
@@ -749,6 +754,7 @@ function settingsHtml() {
     <div class="card"><b>Regional</b>
       <div class="fld"><label>Currency</label>${sel('currency', [['INR', 'Indian rupee (₹)'], ['USD', 'US dollar ($)'], ['EUR', 'Euro (€)'], ['GBP', 'Pound (£)'], ['AED', 'UAE dirham (AED)'], ['SGD', 'Singapore dollar (S$)']])}</div>
       <div class="fld"><label>Number format</label>${sel('locale', [['en-IN', 'Lakh / crore (1,00,000)'], ['en-US', 'Thousands (100,000)']])}</div></div>
+    <div class="card"><b>Privacy</b><p class="muted sm" style="margin:6px 0 12px">Hides every amount in net worth, assets, liabilities, cash flow and goals. Charts hide their values too. The setting stays on until you change it.</p><button class="btn" data-act="privacy">Toggle hidden amounts</button></div>
     <div class="card"><b>Fingerprint unlock</b><div style="margin-top:8px">${bioCardHtml()}</div></div>
     <div class="card"><b>Security</b>
       <div class="fld"><label>Auto-lock after idle</label>${sel('lockMin', [[5, '5 minutes'], [10, '10 minutes'], [30, '30 minutes'], [0, 'Never']])}</div>
@@ -808,8 +814,21 @@ function drawCharts() {
     { label: 'Expenses', data: exp, backgroundColor: '#f43f5e', borderRadius: 6 }] },
     options: { plugins: { legend: { position: 'bottom' } }, scales: { y: { ticks: { callback: v => K(v) } }, x: { grid: { display: false } } } } });
 }
+function togglePrivacy() {
+  localStorage.setItem('nwpro.privacy', privacyOn() ? '0' : '1');
+  render();
+  toast(privacyOn() ? 'Amounts are hidden' : 'Amounts are visible');
+}
+function updatePrivacyButton() {
+  const b = document.querySelector('#privBtn');
+  if (!b) return;
+  const on = localStorage.getItem('nwpro.privacy') === '1';
+  b.innerHTML = svg(on ? 'eyeoff' : 'eye', 16) + (on ? 'Show amounts' : 'Hide amounts');
+  b.setAttribute('aria-pressed', on ? 'true' : 'false');
+}
 function render() {
   if (!S) return;
+  updatePrivacyButton();
   const p = VAULT.profiles.find(x => x.id === VAULT.active);
   $('#strip').innerHTML = VAULT.profiles.map(x => `<button class="pchip ${x.id === VAULT.active ? 'on' : ''}" data-act="switch" data-id="${x.id}"><span class="av" style="background:${x.color}">${esc(x.name[0] || '?').toUpperCase()}</span>${esc(x.name)}</button>`).join('')
     + `<button class="pchip add" data-act="prof-new">${svg('plus', 16)}New</button>`
@@ -897,6 +916,7 @@ document.addEventListener('click', e => {
     case 'wipe': wipe(); break;
     case 'theme': setTheme(r); render(); break;
     case 'pdf': exportPdf(); break;
+    case 'privacy': togglePrivacy(); break;
     case 'bio-enable': bioEnable(); break;
     case 'bio-disable': bioDisable(); break;
     case 'bio-unlock': bioUnlock(); break;
@@ -990,7 +1010,8 @@ function exportPdf() {
   f.style.cssText = 'position:fixed;width:0;height:0;border:0;right:0;bottom:0';
   document.body.appendChild(f);
   const d = f.contentDocument;
-  d.open(); d.write(reportHtml()); d.close();
+  PRIV_FORCE = true;
+  try { d.open(); d.write(reportHtml()); d.close(); } finally { PRIV_FORCE = false; }
   toast('Choose "Save as PDF" in the print dialog');
   setTimeout(() => { f.contentWindow.focus(); f.contentWindow.print(); setTimeout(() => f.remove(), 60000); }, 300);
 }
